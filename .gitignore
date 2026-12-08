@@ -9,3 +9,5 @@ newman/
 frontend/node/
 frontend/node_modules/
 frontend/dist/
+frontend/reports/
+results/

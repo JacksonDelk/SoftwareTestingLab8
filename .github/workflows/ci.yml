@@ -1,0 +1,282 @@
+# Automated testing pipeline for Student Registration.
+# The README section "Testing pipeline" explains the stages, when each one runs and why,
+# and how to read the results.
+#
+#   every push, any branch ............ frontend + backend unit tests, coverage gates      (~2 min)
+#   pull request to main, push to main  + API tests (Newman) + UI end-to-end tests (Selenium) (~5 min)
+#   nightly at 07:00 UTC, or by hand .. + known-defect report + UI mutation check          (~10 min)
+
+name: Test pipeline
+
+on:
+  push:
+    paths-ignore: ['**/*.md', 'report/**', '.idea/**', '.vscode/**']
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 7 * * *'   # 01:00 Central Standard Time
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: 'Also run the nightly stages (known defects, UI mutation check)'
+        type: boolean
+        default: true
+
+# A newer push to the same branch or pull request cancels the run it makes obsolete.
+# Nightly runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '21'
+  NODE_VERSION: '24'
+
+jobs:
+  # ─────────────────────────────── Stage 1: fast feedback (every push) ───────────────────────────────
+
+  frontend-unit:
+    name: Frontend unit tests + coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies (exact versions from package-lock.json)
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Type-check
+        working-directory: frontend
+        run: npx tsc --noEmit
+      - name: Run Vitest with coverage thresholds
+        working-directory: frontend
+        run: npm run test:ci
+      - name: Collect results
+        if: ${{ !cancelled() }}
+        run: ci/collect.sh frontend-unit
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results-frontend-unit
+          path: results/
+          retention-days: 14
+
+  backend-unit:
+    name: Backend unit tests + JaCoCo gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      # skip.npm: unit tests don't need the web UI built.
+      - name: Run JUnit tests and check coverage
+        run: mvn -B test -Dskip.npm -Dskip.installnodenpm
+      - name: Collect results
+        if: ${{ !cancelled() }}
+        run: ci/collect.sh backend-unit
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results-backend-unit
+          path: results/
+          retention-days: 14
+
+  # ─────────────────── Stage 2: integration (pull requests, main, nightly) ───────────────────
+  # Only starts when both unit stages passed: there is no point spending five minutes
+  # driving a browser against code whose units are already known to be broken.
+
+  # The integration stages run for pull requests, on main, at night and by hand,
+  # but not for every push to a work-in-progress branch.
+  api:
+    name: API tests (Newman)
+    needs: [frontend-unit, backend-unit]
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build the app
+        run: mvn -B package -DskipTests -Djacoco.skip=true -Dskip.npm -Dskip.installnodenpm
+      - name: Start the app and run the Postman collection
+        run: ci/run-api-tests.sh gate
+      - name: Collect results
+        if: ${{ !cancelled() }}
+        run: ci/collect.sh api
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results-api
+          path: results/
+          retention-days: 14
+
+  ui:
+    name: UI end-to-end tests (Selenium)
+    needs: [frontend-unit, backend-unit]
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest   # has Google Chrome installed; Selenium Manager fetches the driver
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      - name: Build the app, start it, run the UI tests, stop it
+        run: mvn -B verify -Dskip.unit.tests=true -Djacoco.skip=true -Dui.excludedGroups=examples,defect
+      - name: Collect results
+        if: ${{ !cancelled() }}
+        run: ci/collect.sh ui
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results-ui
+          path: results/
+          retention-days: 14
+
+  # ─────────────────────────────── Stage 3: nightly ───────────────────────────────
+
+  known-defects:
+    name: Known defects report (expected to fail)
+    needs: [frontend-unit, backend-unit]
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # These tests describe bugs that are not fixed yet. They are reported, never gating:
+      # failure.ignore and "|| true" keep this job green while the bugs are still open.
+      - name: Unit tests tagged "defect"
+        run: >
+          mvn -B test -Dskip.npm -Dskip.installnodenpm -Djacoco.skip=true
+          -Dunit.excludedGroups=none -Dgroups=defect -Dmaven.test.failure.ignore=true
+      - name: Build the app
+        run: mvn -B package -DskipTests -Djacoco.skip=true -Dskip.npm -Dskip.installnodenpm
+      - name: API requests in the "Known defects" folder
+        run: ci/run-api-tests.sh defects || true
+      - name: Collect results
+        if: ${{ !cancelled() }}
+        run: ci/collect.sh known-defects
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results-known-defects
+          path: results/
+          retention-days: 30
+
+  mutants:
+    name: UI mutation check (${{ matrix.mutant }})
+    needs: [ui]
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mutant: [P1, P2, P3, P4, P5, P6]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+      - name: Run every UI test against mutant ${{ matrix.mutant }}
+        run: ci/mutant-check.sh ${{ matrix.mutant }}
+      - name: Collect results
+        if: ${{ !cancelled() }}
+        run: ci/collect.sh mutants
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: results-mutants-${{ matrix.mutant }}
+          path: results/
+          retention-days: 14
+
+  # ─────────────────────────────── Results ───────────────────────────────
+
+  report:
+    name: Test dashboard
+    needs: [frontend-unit, backend-unit, api, ui, known-defects, mutants]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - name: Build dashboard, job summary and annotations
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}   # lets the dashboard say which stages were skipped, and why
+        run: python3 ci/report.py results --github
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-dashboard
+          path: results/
+          retention-days: 30
+      # The one check to require in branch protection: red if any stage that ran has failed.
+      - name: Pipeline result
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Stage results: $RESULTS"
+          if [[ " $RESULTS " == *" failure "* ]]; then
+            echo "::error::At least one test stage failed. Open the job summary or the test-dashboard artifact."
+            exit 1
+          fi
+
+  # Publishes the dashboard of the latest main or nightly run to GitHub Pages.
+  # Off unless the repository variable PUBLISH_DASHBOARD is "true" (see README).
+  publish:
+    name: Publish dashboard to GitHub Pages
+    needs: [report]
+    if: >-
+      ${{ !cancelled() && vars.PUBLISH_DASHBOARD == 'true' && github.ref == 'refs/heads/main'
+      && github.event_name != 'pull_request' && needs.report.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: test-dashboard
+          path: site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

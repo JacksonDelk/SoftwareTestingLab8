@@ -1,0 +1,13 @@
+<configuration>
+    <!-- Keeps unit-test output readable: only warnings and errors from libraries. -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%-5level %logger{30} - %msg%n</pattern>
+        </encoder>
+    </appender>
+    <!-- One test makes the app fail on purpose; its stack trace is expected. -->
+    <logger name="com.baarsch_bytes.studentRegDemo.exception.GlobalExceptionHandler" level="OFF"/>
+    <root level="WARN">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

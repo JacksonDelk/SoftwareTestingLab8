@@ -25,6 +25,7 @@ public class StudentListPage {
     private static final By NAME_INPUT = By.id("new-student-name");
     private static final By MAJOR_INPUT = By.id("new-student-major");
     private static final By GPA_INPUT = By.id("new-student-gpa");
+    private static final By EDIT_MAJOR = By.id("edit-student-major");
     private static final By ADD_BUTTON = By.cssSelector("#add-student-fields button");
 
     public StudentListPage(WebDriver driver, WebDriverWait wait, String baseUrl) {
@@ -60,6 +61,11 @@ public class StudentListPage {
         return Long.parseLong(cell.getDomAttribute("id").substring("student-name-".length()));
     }
 
+    /** Waits for the row of a student created elsewhere (for example through the API) and returns its name. */
+    public String nameOfOrWait(long id) {
+        return wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("student-name-" + id))).getText();
+    }
+
     public String nameOf(long id) {
         return driver.findElement(By.id("student-name-" + id)).getText();
     }
@@ -70,6 +76,43 @@ public class StudentListPage {
 
     public String gpaOf(long id) {
         return driver.findElement(By.id("student-gpa-" + id)).getText();
+    }
+
+    /** Reloads the page, so the table shows what the server has stored. */
+    public StudentListPage reload() {
+        return open();
+    }
+
+    public boolean hasStudent(long id) {
+        return !driver.findElements(By.id("student-row-" + id)).isEmpty();
+    }
+
+    /** Opens the edit row for a student and replaces its major. Doesn't save. */
+    public void startEditing(long id, String newMajor) {
+        driver.findElement(By.id("student-row-" + id)).findElement(By.id("edit-student-button")).click();
+        WebElement major = wait.until(ExpectedConditions.visibilityOfElementLocated(EDIT_MAJOR));
+        major.clear();
+        major.sendKeys(newMajor);
+    }
+
+    /** Saves the open edit row and waits until the table shows the new major. */
+    public void saveEdit(long id, String expectedMajor) {
+        driver.findElement(By.id("edit-student-save-button")).click();
+        wait.until(ExpectedConditions.invisibilityOfElementLocated(EDIT_MAJOR));
+        wait.until(ExpectedConditions.textToBe(By.id("student-major-" + id), expectedMajor));
+    }
+
+    /** Cancels the open edit row and waits for it to close. */
+    public void cancelEdit() {
+        driver.findElement(By.id("edit-student-cancel-button")).click();
+        wait.until(ExpectedConditions.invisibilityOfElementLocated(EDIT_MAJOR));
+    }
+
+    /** Clicks Delete on a student's row and waits for the row to disappear. */
+    public void delete(long id) {
+        WebElement row = driver.findElement(By.id("student-row-" + id));
+        row.findElement(By.id("delete-student-button")).click();
+        wait.until(ExpectedConditions.stalenessOf(row));
     }
 
     public List<WebElement> rows() {
