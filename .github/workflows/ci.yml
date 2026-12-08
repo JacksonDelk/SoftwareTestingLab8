@@ -34,6 +34,12 @@ permissions:
 env:
   JAVA_VERSION: '21'
   NODE_VERSION: '24'
+  # Maven Central answers "429 Too Many Requests" when many jobs download at once:
+  # retry downloads a few times, with a pause, instead of failing the build.
+  MAVEN_ARGS: >-
+    -Daether.connector.http.retryHandler.count=5
+    -Daether.connector.http.retryHandler.interval=10000
+    -Daether.connector.http.retryHandler.serviceUnavailable=429,503
 
 jobs:
   # ─────────────────────────────── Stage 1: fast feedback (every push) ───────────────────────────────
@@ -78,7 +84,14 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
-          cache: maven
+      - name: Cache Maven downloads (one cache per job, so each holds the plugins that job needs)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ github.job }}-${{ hashFiles('pom.xml') }}
+          restore-keys: |
+            m2-${{ github.job }}-
+            m2-
       # skip.npm: unit tests don't need the web UI built.
       - name: Run JUnit tests and check coverage
         run: mvn -B test -Dskip.npm -Dskip.installnodenpm
@@ -110,7 +123,14 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
-          cache: maven
+      - name: Cache Maven downloads (one cache per job, so each holds the plugins that job needs)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ github.job }}-${{ hashFiles('pom.xml') }}
+          restore-keys: |
+            m2-${{ github.job }}-
+            m2-
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -140,7 +160,14 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
-          cache: maven
+      - name: Cache Maven downloads (one cache per job, so each holds the plugins that job needs)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ github.job }}-${{ hashFiles('pom.xml') }}
+          restore-keys: |
+            m2-${{ github.job }}-
+            m2-
       - name: Build the app, start it, run the UI tests, stop it
         run: mvn -B verify -Dskip.unit.tests=true -Djacoco.skip=true -Dui.excludedGroups=examples,defect
       - name: Collect results
@@ -167,7 +194,14 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
-          cache: maven
+      - name: Cache Maven downloads (one cache per job, so each holds the plugins that job needs)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ github.job }}-${{ hashFiles('pom.xml') }}
+          restore-keys: |
+            m2-${{ github.job }}-
+            m2-
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -199,6 +233,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: 3   # six at once got rate-limited by Maven Central
       matrix:
         mutant: [P1, P2, P3, P4, P5, P6]
     steps:
@@ -207,7 +242,14 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
-          cache: maven
+      - name: Cache Maven downloads (one cache per job, so each holds the plugins that job needs)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ github.job }}-${{ hashFiles('pom.xml') }}
+          restore-keys: |
+            m2-${{ github.job }}-
+            m2-
       - name: Run every UI test against mutant ${{ matrix.mutant }}
         run: ci/mutant-check.sh ${{ matrix.mutant }}
       - name: Collect results

@@ -30,8 +30,12 @@ case "$STAGE" in
     fi ;;
   mutants)
     cp target/mutant-reports/junit/*.xml "$DEST/junit/" 2>/dev/null
-    for log in target/mutant-reports/*/maven.log; do
-      [[ -f "$log" ]] && mkdir -p "$DEST/logs" && cp "$log" "$DEST/logs/$(basename "$(dirname "$log")").log"
+    for log in target/mutant-reports/*/maven*.log; do
+      [[ -f "$log" ]] || continue
+      mkdir -p "$DEST/logs"
+      name="$(basename "$(dirname "$log")")"
+      [[ "$(basename "$log")" == maven-first-attempt.log ]] && name="$name-first-attempt"
+      cp "$log" "$DEST/logs/$name.log"
     done ;;
   known-defects)
     cp target/surefire-reports/TEST-*.xml "$DEST/junit/" 2>/dev/null

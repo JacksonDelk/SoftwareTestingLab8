@@ -25,9 +25,22 @@ for mutant in "$@"; do
   mkdir -p "$out"
   echo "=== Mutant $mutant ==="
   # failure.ignore keeps Maven going after test failures, so the failures can be counted below.
-  mvn -B verify -Dskip.unit.tests=true -Djacoco.skip=true -Dlab.mutant="$mutant" \
-      -Dmaven.test.failure.ignore=true ${MVN_ARGS:-} > "$out/maven.log" 2>&1
+  run_build() {
+    mvn -B verify -Dskip.unit.tests=true -Djacoco.skip=true -Dlab.mutant="$mutant" \
+        -Dmaven.test.failure.ignore=true ${MVN_ARGS:-} > "$out/maven.log" 2>&1
+  }
+  run_build
   status=$?
+  # A build that fails before any test runs (a download refused by Maven Central, for example)
+  # says nothing about the mutant, so try once more before reporting an error.
+  if [[ $status -ne 0 || ! -f target/failsafe-reports/failsafe-summary.xml ]]; then
+    echo "The build failed before the tests ran; retrying once in 30 seconds..."
+    grep -m3 '^\[ERROR\]' "$out/maven.log" || true
+    mv "$out/maven.log" "$out/maven-first-attempt.log"
+    sleep 30
+    run_build
+    status=$?
+  fi
   summary="target/failsafe-reports/failsafe-summary.xml"
   if [[ $status -ne 0 || ! -f "$summary" ]]; then
     echo "ERROR: the build itself failed, so the mutant could not be judged (see $out/maven.log)"
